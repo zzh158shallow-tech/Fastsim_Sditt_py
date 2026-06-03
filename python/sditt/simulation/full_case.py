@@ -30,13 +30,8 @@ from sditt.profiles import (
     rail_profile_numbers,
 )
 from sditt.track import (
-    ModalBeamShapeFunctionContext,
     ModalFTGravityPreload,
     ModalTrackMatrices,
-    build_default_07009_face_modal_beam_shape_function_context,
-    build_modal_ft_gravity_preload,
-    rail_dyn_modal_ft,
-    wr_force_modal_ft,
 )
 from sditt.vehicle import (
     NonlinearDamperResponse,
@@ -56,9 +51,10 @@ from .coupled import (
 from .coupled import run_coupled_time_iteration
 from .system import (
     SparseSystemMatrices,
+    SystemDofLayout,
     SystemMatrices,
-    build_default_modal_rw_system_matrices,
-    build_default_sparse_modal_rw_system_matrices,
+    build_default_rigid_rw_system_matrices,
+    build_default_sparse_rigid_rw_system_matrices,
 )
 
 
@@ -120,9 +116,9 @@ class FullCaseProgressEvent:
 class FullDefaultCaseSettings:
     """Controls for the default full-case driver.
 
-    The default straight FT-Modal route now runs as a physically complete
-    Python migration of the main MATLAB path. Non-default branches such as
-    curve/layout external force still remain guarded by ``missing_stages``.
+    The default straight route now runs as a rigid-track Python full-case path.
+    Non-default branches such as curve/layout external force still remain
+    guarded by ``missing_stages``.
     """
 
     cut_freq: float | None = None
@@ -175,7 +171,7 @@ class FullDefaultCasePreparation:
     gravity_preload: ModalFTGravityPreload
     profile_selector: DefaultRailProfileSelector
     wheel_profiles: WheelProfileSet
-    shape_function_context: ModalBeamShapeFunctionContext
+    shape_function_context: None
     track_contact_parameters: DefaultTrackContactParameters
     contact_model: WheelRailContactModel
     stage_inp_par: dict[SimulationStage, dict[str, object]]
@@ -710,41 +706,30 @@ def prepare_default_full_case(
     settings: FullDefaultCaseSettings | None = None,
     operating_case: DefaultOperatingCase = MATLAB_FULL_DEFAULT_CASE,
 ) -> FullDefaultCasePreparation:
-    """Build the default MATLAB case matrices and report remaining migration gaps."""
+    """Build the default rigid full-case matrices and report remaining migration gaps."""
 
     settings = settings or FullDefaultCaseSettings()
     paths = ProjectPaths.from_repo_root(repo_root)
     contact_model = settings.contact_model or TraditionalWheelRailContactModel()
+    if operating_case.track_type != "Rigid":
+        raise ValueError("default full-case driver now supports only the rigid-track main route")
+    if operating_case.nm_fw != 0:
+        raise ValueError("default full-case driver does not support flexible wheel modal DOFs")
     if settings.use_sparse:
-        system, track, vehicle = build_default_sparse_modal_rw_system_matrices(
+        system, track, vehicle = build_default_sparse_rigid_rw_system_matrices(
             repo_root=paths.root,
-            cut_freq=settings.cut_freq,
             operating_case=operating_case,
         )
     else:
-        system, track, vehicle = build_default_modal_rw_system_matrices(
+        system, track, vehicle = build_default_rigid_rw_system_matrices(
             repo_root=paths.root,
-            cut_freq=settings.cut_freq,
             operating_case=operating_case,
         )
     vehicle_parameters = load_vehicle_parameters(
         paths.default_vehicle_parameters,
         vlc=operating_case.vlc,
     )
-    gravity_preload = build_modal_ft_gravity_preload(
-        modal_mat_path=paths.modal_turnout_mat,
-        rail_pro_path=paths.rail_pro_mat,
-        baseplate_pro_path=paths.baseplate_pro_mat,
-        vehicle_parameters=vehicle_parameters,
-        n_track=system.layout.n_track,
-        cut_freq=operating_case.cut_freq_ft if settings.cut_freq is None else settings.cut_freq,
-        choose_turnout=operating_case.choose_turnout,
-        type_rail_all=operating_case.rail_types_all,
-        type_baseplate=operating_case.baseplate_types,
-        nm_fw=operating_case.nm_fw,
-        n_wheels=operating_case.n_wheels,
-        n_rv=operating_case.n_rv,
-    )
+    gravity_preload = _build_rigid_vehicle_gravity_preload(vehicle_parameters.values, system.layout)
     profile_selector = build_default_07009_face_profile_selector(
         repo_root=paths.root,
         vehicle_parameters=vehicle_parameters,
@@ -757,14 +742,8 @@ def prepare_default_full_case(
         dlb=float(vehicle_parameters.values["Dlb"]),
         r0=float(vehicle_parameters.values["R0"]),
     )
-    shape_function_context = build_default_07009_face_modal_beam_shape_function_context(
-        modal_mat_path=paths.modal_turnout_mat,
-        vehicle_parameters=vehicle_parameters,
-        cut_freq=operating_case.cut_freq_ft if settings.cut_freq is None else settings.cut_freq,
-        operating_case=operating_case,
-    )
     shared_inp_par = operating_case.to_inp_par()
-    shared_inp_par.update(shape_function_context.inp_par_fields())
+    shared_inp_par.update(_rigid_track_inp_par_fields(system.layout))
 
     return FullDefaultCasePreparation(
         paths=paths,
@@ -777,7 +756,7 @@ def prepare_default_full_case(
         gravity_preload=gravity_preload,
         profile_selector=profile_selector,
         wheel_profiles=wheel_profiles,
-        shape_function_context=shape_function_context,
+        shape_function_context=None,
         track_contact_parameters=_default_contact_track_parameters(),
         contact_model=contact_model,
         stage_inp_par={
@@ -788,6 +767,67 @@ def prepare_default_full_case(
             for stage in operating_case.simulation_stages
         },
         missing_stages=_default_missing_stages(operating_case),
+    )
+
+
+def _rigid_track_inp_par_fields(layout: SystemDofLayout) -> dict[str, object]:
+    return {
+        "N_track": int(layout.n_track),
+        "ModeShape": {},
+        "RailBeam": {},
+        "Pos_Node": {},
+        "N_Node": {},
+        "DOF_Node": {},
+    }
+
+
+def _build_rigid_vehicle_gravity_preload(
+    vehicle_parameters: Mapping[str, Any],
+    layout: SystemDofLayout,
+) -> ModalFTGravityPreload:
+    pxt_gravity = np.zeros(layout.total_dof, dtype=float)
+    base = layout.rigid_vehicle.start
+    pxt_gravity[base + np.array([0, 5, 10, 15])] = 9.81 * float(vehicle_parameters["Mw"])
+    pxt_gravity[base + np.array([20, 25])] = 9.81 * float(vehicle_parameters["Mb"])
+    pxt_gravity[base + np.array([30])] = 9.81 * float(vehicle_parameters["Mc"])
+    return ModalFTGravityPreload(pxt_gravity=pxt_gravity, pxt_track={})
+
+
+def _empty_rail_beam_motion() -> dict[str, dict[str, np.ndarray]]:
+    return {
+        "Dis_Z": {},
+        "Dis_Y": {},
+        "Vel_Z": {},
+        "Vel_Y": {},
+        "Acc_Z": {},
+        "Acc_Y": {},
+    }
+
+
+def _rigid_rail_recovery(
+    preparation: FullDefaultCasePreparation,
+    *,
+    stage: SimulationStage,
+    time_value: float,
+    front_mileage: float,
+) -> FullCaseRailRecovery:
+    n_patches = preparation.operating_case.n_wheels * preparation.operating_case.n_contact_patch
+    zero_track = np.zeros(preparation.system.layout.n_track, dtype=float)
+    zero_rail = np.zeros((n_patches, 6), dtype=float)
+    return FullCaseRailRecovery(
+        stage=stage,
+        time=float(time_value),
+        front_mileage=float(front_mileage),
+        modal_displacement=zero_track.copy(),
+        modal_velocity=zero_track.copy(),
+        modal_acceleration=zero_track.copy(),
+        shape_function={},
+        rail_beam_motion=_empty_rail_beam_motion(),
+        dis_rail=zero_rail.copy(),
+        vel_rail=zero_rail.copy(),
+        acc_rail=zero_rail.copy(),
+        dyn_status_rail={},
+        physical_rail_recovered=True,
     )
 
 
@@ -1486,28 +1526,11 @@ def _diagnostic_callbacks(
 
     def recover_track_response(state: CoupledStepState) -> FullCaseRailRecovery:
         front_mileage = stage_start_front_mileage + preparation.operating_case.vlc * state.time
-        shape_function, rail_beam_motion = preparation.shape_function_context.evaluate(front_mileage)
-        dis_rail, vel_rail, acc_rail, dyn_status_rail = rail_dyn_modal_ft(
-            preparation.stage_inp_par[stage],
-            state.displacement[layout.track],
-            state.velocity[layout.track],
-            state.acceleration[layout.track],
-            shape_function,
-        )
-        return FullCaseRailRecovery(
+        return _rigid_rail_recovery(
+            preparation,
             stage=stage,
-            time=state.time,
+            time_value=state.time,
             front_mileage=front_mileage,
-            modal_displacement=state.displacement[layout.track].copy(),
-            modal_velocity=state.velocity[layout.track].copy(),
-            modal_acceleration=state.acceleration[layout.track].copy(),
-            shape_function=shape_function,
-            rail_beam_motion=rail_beam_motion,
-            dis_rail=dis_rail,
-            vel_rail=vel_rail,
-            acc_rail=acc_rail,
-            dyn_status_rail=dyn_status_rail,
-            physical_rail_recovered=True,
         )
 
     def contact_geometry(state: CoupledStepState, rail: FullCaseRailRecovery) -> FullCaseContactDiagnostics:
@@ -1620,16 +1643,6 @@ def _diagnostic_callbacks(
             state.velocity,
         )
         pxt = damper_response.equivalent_force.reshape(-1, 1)
-        pxt, _ = wr_force_modal_ft(
-            preparation.stage_inp_par[stage],
-            int(frozen_input.xlcs),
-            pxt,
-            frozen_input.pjcc,
-            frozen_input.pjch,
-            frozen_input.prhxf,
-            frozen_input.con_ws,
-            rail.shape_function,
-        )
         pxt, _ = wr_force_vehicle_sys_rotation_iii(
             preparation.stage_inp_par[stage],
             preparation.vehicle_parameters.values,
@@ -1839,29 +1852,11 @@ def _initial_preload_contact_state(preparation: FullDefaultCasePreparation) -> F
 def _initial_unloaded_d0_by_wheelset(preparation: FullDefaultCasePreparation) -> dict[str, float]:
     stage = preparation.operating_case.simulation_stages[0]
     front_mileage = _initial_front_mileage(preparation, stage)
-    shape_function, rail_beam_motion = preparation.shape_function_context.evaluate(front_mileage)
-    zero_track = np.zeros(preparation.system.layout.n_track, dtype=float)
-    dis_rail, vel_rail, acc_rail, dyn_status_rail = rail_dyn_modal_ft(
-        preparation.stage_inp_par[stage],
-        zero_track,
-        zero_track,
-        zero_track,
-        shape_function,
-    )
-    rail_response = FullCaseRailRecovery(
+    rail_response = _rigid_rail_recovery(
+        preparation,
         stage=stage,
-        time=0.0,
+        time_value=0.0,
         front_mileage=front_mileage,
-        modal_displacement=zero_track.copy(),
-        modal_velocity=zero_track.copy(),
-        modal_acceleration=zero_track.copy(),
-        shape_function=shape_function,
-        rail_beam_motion=rail_beam_motion,
-        dis_rail=dis_rail,
-        vel_rail=vel_rail,
-        acc_rail=acc_rail,
-        dyn_status_rail=dyn_status_rail,
-        physical_rail_recovered=True,
     )
     zero_state = np.zeros(preparation.total_dof, dtype=float)
     contact = preparation.contact_model.solve(
@@ -1934,7 +1929,7 @@ def _contact_force_from_contact_state(
 ) -> np.ndarray:
     if contact_state is None or contact_state.pjcc is None or contact_state.pjch is None or contact_state.prhxf is None:
         return np.zeros(preparation.total_dof, dtype=float)
-    shape_function, _ = preparation.shape_function_context.evaluate(front_mileage)
+    del front_mileage
     damper_response = build_nonlinear_damper_response(
         preparation.stage_inp_par[stage],
         preparation.vehicle_parameters.values,
@@ -1943,16 +1938,6 @@ def _contact_force_from_contact_state(
         velocity,
     )
     pxt = damper_response.equivalent_force.reshape(-1, 1)
-    pxt, _ = wr_force_modal_ft(
-        preparation.stage_inp_par[stage],
-        1,
-        pxt,
-        contact_state.pjcc,
-        contact_state.pjch,
-        contact_state.prhxf,
-        contact_state.con_ws or {"FF": {}},
-        shape_function,
-    )
     pxt, _ = wr_force_vehicle_sys_rotation_iii(
         preparation.stage_inp_par[stage],
         preparation.vehicle_parameters.values,

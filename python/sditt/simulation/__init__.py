@@ -46,8 +46,11 @@ from .system import (
     SparseSystemMatrices,
     assemble_sparse_system_matrices,
     assemble_system_matrices,
+    build_default_rigid_rw_system_matrices,
+    build_default_sparse_rigid_rw_system_matrices,
     build_default_modal_rw_system_matrices,
     build_default_sparse_modal_rw_system_matrices,
+    empty_modal_track_matrices,
 )
 
 __all__ = [
@@ -78,8 +81,11 @@ __all__ = [
     "SparseSystemMatrices",
     "assemble_sparse_system_matrices",
     "assemble_system_matrices",
+    "build_default_rigid_rw_system_matrices",
+    "build_default_sparse_rigid_rw_system_matrices",
     "build_default_modal_rw_system_matrices",
     "build_default_sparse_modal_rw_system_matrices",
+    "empty_modal_track_matrices",
     "find_default_full_case_checkpoint",
     "list_default_full_case_checkpoints",
     "load_default_full_case_checkpoint_summary",

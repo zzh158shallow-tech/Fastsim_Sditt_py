@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+import sditt.contact.full_case as full_case_contact
 from sditt.contact import (
     FullCaseContactModelInput,
     TraditionalWheelRailContactModel,
@@ -12,19 +13,12 @@ from sditt.contact import (
 )
 from sditt.simulation import FullCaseRailRecovery, FullDefaultCaseSettings, prepare_default_full_case
 from sditt.simulation.full_case import _preload_cache_fingerprint, _run_checkpoint_fingerprint
-from sditt.track import rail_dyn_modal_ft
 
 
 def _zero_rail_response(preparation: Any, *, stage: str = "Cal", front_mileage: float = 54.0) -> FullCaseRailRecovery:
-    shape_function, rail_beam_motion = preparation.shape_function_context.evaluate(front_mileage)
     zero_track = np.zeros(preparation.system.layout.n_track, dtype=float)
-    dis_rail, vel_rail, acc_rail, dyn_status_rail = rail_dyn_modal_ft(
-        preparation.stage_inp_par[stage],
-        zero_track,
-        zero_track,
-        zero_track,
-        shape_function,
-    )
+    n_patches = preparation.operating_case.n_wheels * preparation.operating_case.n_contact_patch
+    zero_rail = np.zeros((n_patches, 6), dtype=float)
     return FullCaseRailRecovery(
         stage=stage,
         time=0.0,
@@ -32,12 +26,12 @@ def _zero_rail_response(preparation: Any, *, stage: str = "Cal", front_mileage: 
         modal_displacement=zero_track.copy(),
         modal_velocity=zero_track.copy(),
         modal_acceleration=zero_track.copy(),
-        shape_function=shape_function,
-        rail_beam_motion=rail_beam_motion,
-        dis_rail=dis_rail,
-        vel_rail=vel_rail,
-        acc_rail=acc_rail,
-        dyn_status_rail=dyn_status_rail,
+        shape_function={},
+        rail_beam_motion={"Vel_Z": {}},
+        dis_rail=zero_rail.copy(),
+        vel_rail=zero_rail.copy(),
+        acc_rail=zero_rail.copy(),
+        dyn_status_rail={},
         physical_rail_recovered=True,
     )
 
@@ -86,6 +80,25 @@ def test_traditional_contact_model_matches_direct_default_solver() -> None:
     for wheelset, d0 in via_model.d0_by_wheelset.items():
         assert d0 == pytest.approx(direct.d0_by_wheelset[wheelset])
     assert via_model.relvel_max_by_wheelset.keys() == direct.relvel_max_by_wheelset.keys()
+
+
+def test_default_contact_model_uses_hertz_normal_and_fastsim_tangential(monkeypatch: pytest.MonkeyPatch) -> None:
+    preparation = prepare_default_full_case(settings=FullDefaultCaseSettings(cut_freq=50.0))
+    inputs = _contact_input(preparation)
+    calls = {"count": 0}
+    original = full_case_contact.fastsim_tangential_creep_force
+
+    def wrapped_fastsim(*args: Any, **kwargs: Any):
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(full_case_contact, "fastsim_tangential_creep_force", wrapped_fastsim)
+
+    result = TraditionalWheelRailContactModel().solve(inputs)
+
+    assert inputs.inp_par["Type_Normal"] == "Hertz"
+    assert calls["count"] > 0
+    assert np.linalg.norm(result.prhxf) > 0.0
 
 
 class FingerprintContactModel:

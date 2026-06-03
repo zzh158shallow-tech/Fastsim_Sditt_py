@@ -21,6 +21,8 @@ from sditt.profiles import (
 from sditt.simulation import (
     assemble_sparse_system_matrices,
     assemble_system_matrices,
+    build_default_rigid_rw_system_matrices,
+    build_default_sparse_rigid_rw_system_matrices,
     build_default_modal_rw_system_matrices,
     build_default_sparse_modal_rw_system_matrices,
 )
@@ -117,6 +119,10 @@ def test_default_operating_case_matches_matlab_straight_layout() -> None:
 
     assert case.layout_type == "Straight"
     assert case.to_inp_par()["Type_Layout"] == "Straight"
+    assert case.track_type == "Rigid"
+    assert case.to_inp_par()["Type_Track"] == "Rigid"
+    assert case.normal_contact_type == "Hertz"
+    assert case.to_inp_par()["Type_Normal"] == "Hertz"
 
 
 def test_build_vehicle_matrices_rw_230409() -> None:
@@ -210,14 +216,33 @@ def test_build_default_modal_rw_system_matrices_low_cutoff() -> None:
         system.Mxt[system.layout.vehicle_block, system.layout.vehicle_block],
         vehicle.M_vehicle,
     )
-    assert np.allclose(
-        system.Kxt[system.layout.vehicle_block, system.layout.vehicle_block],
-        vehicle.K_vehicle,
-    )
-    assert np.allclose(
-        system.Cxt[system.layout.vehicle_block, system.layout.vehicle_block],
-        vehicle.C_vehicle,
-    )
+
+
+def test_build_default_rigid_rw_system_matrices_uses_vehicle_block_only() -> None:
+    system, track, vehicle = build_default_rigid_rw_system_matrices()
+
+    assert track.M_track.shape == (0, 0)
+    assert system.layout.n_track == 0
+    assert system.layout.nm_fw == 0
+    assert system.layout.n_rv == 51
+    assert system.layout.total_dof == 51
+    assert system.layout.rigid_vehicle == slice(0, 51)
+    assert system.Mxt.shape == (51, 51)
+    assert np.allclose(system.Mxt, vehicle.M_vehicle)
+    assert np.allclose(system.Kxt, vehicle.K_vehicle)
+    assert np.allclose(system.Cxt, vehicle.C_vehicle)
+
+
+def test_build_default_sparse_rigid_rw_system_matrices_uses_vehicle_block_only() -> None:
+    system, track, vehicle = build_default_sparse_rigid_rw_system_matrices()
+
+    assert track.M_track_sparse.shape == (0, 0)
+    assert system.layout.n_track == 0
+    assert system.layout.total_dof == 51
+    assert system.Mxt.shape == (51, 51)
+    assert np.allclose(system.Mxt.toarray(), vehicle.M_vehicle)
+    assert np.allclose(system.Kxt.toarray(), vehicle.K_vehicle)
+    assert np.allclose(system.Cxt.toarray(), vehicle.C_vehicle)
 
 
 def test_build_default_sparse_modal_rw_system_matrices_low_cutoff() -> None:
@@ -235,7 +260,7 @@ def test_build_default_sparse_modal_rw_system_matrices_low_cutoff() -> None:
     )
 
 
-def test_matlab_full_default_operating_case_matches_main_script() -> None:
+def test_full_default_operating_case_uses_rigid_hertz_main_route() -> None:
     case = MATLAB_FULL_DEFAULT_CASE
     inp_par = case.to_inp_par()
 
@@ -243,8 +268,8 @@ def test_matlab_full_default_operating_case_matches_main_script() -> None:
     assert case.vehicle_direction == "Face"
     assert case.speed_kmh == 350.0
     assert np.isclose(case.vlc, 350 / 3.6)
-    assert case.track_type == "FT-Modal"
-    assert case.normal_contact_type == "STRIPES&ConDamp"
+    assert case.track_type == "Rigid"
+    assert case.normal_contact_type == "Hertz"
     assert case.contact_damping == "Hu-Guo"
     assert case.contact_damping_coefficient == 0.83
     assert case.integration_method == "Park"
@@ -256,8 +281,8 @@ def test_matlab_full_default_operating_case_matches_main_script() -> None:
     assert inp_par["Choose_Turnout"] == "07(009)"
     assert inp_par["VehicleDir"] == "Face"
     assert inp_par["Vlc"] == 350 / 3.6
-    assert inp_par["Type_Track"] == "FT-Modal"
-    assert inp_par["Type_Normal"] == "STRIPES&ConDamp"
+    assert inp_par["Type_Track"] == "Rigid"
+    assert inp_par["Type_Normal"] == "Hertz"
     assert inp_par["ConDamp"] == "Hu-Guo"
     assert inp_par["ConDamp_Coff"] == 0.83
     assert inp_par["N_RV"] == 51

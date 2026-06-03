@@ -5,7 +5,7 @@ from typing import Literal
 
 
 VehicleDirection = Literal["Face", "Trail"]
-TrackType = Literal["FT-Modal", "FT-FEM", "Co-Running", "Flexible Track"]
+TrackType = Literal["Rigid", "FT-Modal", "FT-FEM", "Co-Running", "Flexible Track"]
 LayoutType = Literal["Straight", "Curve"]
 NormalContactType = Literal["Hertz", "Hertz&ConDamp", "SIMHertz&ConDamp", "STRIPES&ConDamp"]
 ContactDampingType = Literal["Hu-Guo", "Ref", "Lankarani-CNikravesh"]
@@ -15,15 +15,15 @@ SimulationStage = Literal["Preload", "Cal"]
 
 @dataclass(frozen=True)
 class DefaultOperatingCase:
-    """MATLAB main-script defaults for the 07(009) Face FT-Modal route."""
+    """Default rigid-track route for the 07(009) Face operating case."""
 
     choose_turnout: str = "07(009)"
-    track_type: TrackType = "FT-Modal"
+    track_type: TrackType = "Rigid"
     layout_type: LayoutType = "Straight"
     vehicle_direction: VehicleDirection = "Face"
     speed_kmh: float = 350.0
     vehicle_type: str = "CRH380A_v6"
-    normal_contact_type: NormalContactType = "STRIPES&ConDamp"
+    normal_contact_type: NormalContactType = "Hertz"
     contact_damping: ContactDampingType = "Hu-Guo"
     contact_damping_coefficient: float = 0.83
     integration_method: IntegrationMethod = "Park"

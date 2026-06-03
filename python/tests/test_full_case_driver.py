@@ -24,7 +24,6 @@ from sditt.simulation import (
     run_default_full_case_driver,
 )
 from sditt.simulation.full_case import _matlab_mileage_step_dt, _stage_step_count
-from sditt.track import rail_dyn_modal_ft, wr_force_modal_ft
 from sditt.vehicle import build_nonlinear_damper_response, wr_force_vehicle_sys_rotation_iii
 
 
@@ -104,21 +103,24 @@ def _run_matlab_iteration_output_baseline(snapshot_path: Path, output_path: Path
 def test_prepare_default_full_case_builds_low_cutoff_system_and_reports_gaps() -> None:
     preparation = prepare_default_full_case(settings=FullDefaultCaseSettings(cut_freq=50.0))
 
-    assert preparation.total_dof == 56
-    assert preparation.system.layout.n_track == 5
+    assert preparation.total_dof == 51
+    assert preparation.system.layout.n_track == 0
+    assert preparation.system.layout.rigid_vehicle == slice(0, 51)
     assert preparation.stage_inp_par["Preload"]["Type_simulation"] == "Preload"
     assert preparation.stage_inp_par["Cal"]["Type_simulation"] == "Cal"
     assert preparation.stage_inp_par["Cal"]["Type_Layout"] == "Straight"
+    assert preparation.stage_inp_par["Cal"]["Type_Track"] == "Rigid"
+    assert preparation.stage_inp_par["Cal"]["Type_Normal"] == "Hertz"
     assert preparation.is_physical_complete
-    assert preparation.gravity_preload.pxt_gravity.shape == (56,)
-    assert preparation.gravity_preload.pxt_gravity[5] == pytest.approx(9.81 * 1901.8)
-    assert preparation.gravity_preload.pxt_gravity[25] == pytest.approx(9.81 * 2280.0)
-    assert preparation.gravity_preload.pxt_gravity[35] == pytest.approx(9.81 * 40840.0)
-    assert preparation.gravity_preload.pxt_gravity[:5].any()
+    assert preparation.gravity_preload.pxt_gravity.shape == (51,)
+    assert preparation.gravity_preload.pxt_gravity[0] == pytest.approx(9.81 * 1901.8)
+    assert preparation.gravity_preload.pxt_gravity[20] == pytest.approx(9.81 * 2280.0)
+    assert preparation.gravity_preload.pxt_gravity[30] == pytest.approx(9.81 * 40840.0)
+    assert preparation.gravity_preload.pxt_track == {}
     assert preparation.profile_selector.select(54.0)["R1"].by_station["FF"].profile_num == 22
-    assert preparation.shape_function_context.n_track == 5
-    assert preparation.stage_inp_par["Cal"]["N_track"] == 5
-    assert preparation.stage_inp_par["Cal"]["ModeShape"]["qjbg"].shape == (4084, 5)
+    assert preparation.shape_function_context is None
+    assert preparation.stage_inp_par["Cal"]["N_track"] == 0
+    assert preparation.stage_inp_par["Cal"]["ModeShape"] == {}
     assert "wheel_rail_contact_main" not in {stage.name for stage in preparation.missing_stages}
     assert "gravity_load_modal_ft" not in {stage.name for stage in preparation.missing_stages}
     assert "main_profile_selection" not in {stage.name for stage in preparation.missing_stages}
@@ -132,7 +134,8 @@ def test_run_default_full_case_driver_converges_with_default_full_size_settings(
 
     assert [stage.stage for stage in result.stages] == ["Preload", "Cal"]
     assert result.is_physical_complete
-    assert result.preparation.total_dof == 6248
+    assert result.preparation.total_dof == 51
+    assert result.preparation.system.layout.n_track == 0
     assert result.preparation.missing_stages == ()
     assert result.stages[0].history.iterations[0] == 0
     assert result.stages[1].history.iterations[0] == 0
@@ -219,11 +222,11 @@ def test_run_default_full_case_driver_executes_preload_then_cal_in_diagnostic_mo
 
     assert [stage.stage for stage in result.stages] == ["Preload", "Cal"]
     assert result.is_physical_complete
-    assert result.preparation.total_dof == 56
+    assert result.preparation.total_dof == 51
 
     preload, cal = result.stages
-    assert preload.history.displacement.shape == (3, 56)
-    assert cal.history.displacement.shape == (3, 56)
+    assert preload.history.displacement.shape == (3, 51)
+    assert cal.history.displacement.shape == (3, 51)
     assert len(preload.iteration_records) >= 2
     assert len(cal.iteration_records) >= 2
     assert len(preload.output_rows) == 2
@@ -244,11 +247,14 @@ def test_run_default_full_case_driver_executes_preload_then_cal_in_diagnostic_mo
     assert cal.iteration_records[-1].converged
     assert cal.history.rail_response[-1].stage == "Cal"
     assert cal.history.rail_response[-1].physical_rail_recovered
-    assert cal.history.rail_response[-1].shape_function["FF_qjbg_Y"].size == 4
+    assert cal.history.rail_response[-1].shape_function == {}
     assert cal.history.rail_response[-1].dis_rail.shape == (16, 6)
     assert cal.history.rail_response[-1].vel_rail.shape == (16, 6)
     assert cal.history.rail_response[-1].acc_rail.shape == (16, 6)
-    assert "qjbg_Dis" in cal.history.rail_response[-1].dyn_status_rail
+    assert np.allclose(cal.history.rail_response[-1].dis_rail, 0.0)
+    assert np.allclose(cal.history.rail_response[-1].vel_rail, 0.0)
+    assert np.allclose(cal.history.rail_response[-1].acc_rail, 0.0)
+    assert cal.history.rail_response[-1].dyn_status_rail == {}
     assert cal.history.rail_response[-1].missing_reason is None
     assert cal.history.contact_geometry[-1].contact_force_enabled
     assert cal.history.contact_geometry[-1].wheel_rail_contact is not None
@@ -266,21 +272,6 @@ def test_run_default_full_case_driver_executes_preload_then_cal_in_diagnostic_mo
     assert cal.output_rows[-1].patch_force_z.shape == (16,)
     assert cal.output_rows[-1].wheelset_vertical_force.shape == (4, 2)
     assert cal.output_rows[-1].wheelset_lateral_force.shape == (4, 2)
-
-    expected_shape_function, _ = result.preparation.shape_function_context.evaluate(cal.history.rail_response[-1].front_mileage)
-    expected_dis_rail, expected_vel_rail, expected_acc_rail, expected_dyn_status = rail_dyn_modal_ft(
-        result.preparation.stage_inp_par["Cal"],
-        cal.history.displacement[-1, result.preparation.system.layout.track],
-        cal.history.velocity[-1, result.preparation.system.layout.track],
-        cal.history.acceleration[-1, result.preparation.system.layout.track],
-        expected_shape_function,
-    )
-    assert set(cal.history.rail_response[-1].shape_function) == set(expected_shape_function)
-    assert np.allclose(cal.history.rail_response[-1].dis_rail, expected_dis_rail)
-    assert np.allclose(cal.history.rail_response[-1].vel_rail, expected_vel_rail)
-    assert np.allclose(cal.history.rail_response[-1].acc_rail, expected_acc_rail)
-    for key, value in expected_dyn_status.items():
-        assert np.allclose(cal.history.rail_response[-1].dyn_status_rail[key], value)
 
     wheel_rail_contact = cal.history.contact_geometry[-1].wheel_rail_contact
     assert wheel_rail_contact is not None
@@ -308,7 +299,7 @@ def test_run_default_full_case_driver_executes_preload_then_cal_in_diagnostic_mo
         if np.asarray(wheel_rail_contact.con_ws[wheelset]["RHLv"][side]).size
     ]
     assert any(np.linalg.norm(block) > 0.0 for block in vjd_blocks)
-    assert any(np.linalg.norm(block) > 0.0 for block in vjd_r_blocks)
+    assert all(np.allclose(block, 0.0) for block in vjd_r_blocks)
     assert any(np.linalg.norm(block) > 0.0 for block in creepage_blocks)
     nonlinear = build_nonlinear_damper_response(
         result.preparation.stage_inp_par["Cal"],
@@ -318,16 +309,6 @@ def test_run_default_full_case_driver_executes_preload_then_cal_in_diagnostic_mo
         cal.history.velocity[-1],
     )
     expected_contact_force = nonlinear.equivalent_force.reshape(-1, 1)
-    expected_contact_force, _ = wr_force_modal_ft(
-        result.preparation.stage_inp_par["Cal"],
-        wheel_rail_contact.xlcs,
-        expected_contact_force,
-        wheel_rail_contact.pjcc,
-        wheel_rail_contact.pjch,
-        wheel_rail_contact.prhxf,
-        wheel_rail_contact.con_ws,
-        cal.history.rail_response[-1].shape_function,
-    )
     expected_contact_force, _ = wr_force_vehicle_sys_rotation_iii(
         result.preparation.stage_inp_par["Cal"],
         result.preparation.vehicle_parameters.values,
@@ -543,7 +524,6 @@ def test_run_default_full_case_driver_maps_frozen_contact_force_into_track_and_v
     )
 
     cal = result.stages[1]
-    rail = cal.history.rail_response[-1]
     assert cal.history.contact_geometry[-1].contact_force_enabled
 
     nonlinear = build_nonlinear_damper_response(
@@ -554,16 +534,6 @@ def test_run_default_full_case_driver_maps_frozen_contact_force_into_track_and_v
         cal.history.velocity[-1],
     )
     expected_contact_force = nonlinear.equivalent_force.reshape(-1, 1)
-    expected_contact_force, expected_track_force = wr_force_modal_ft(
-        result.preparation.stage_inp_par["Cal"],
-        frozen_input.xlcs,
-        expected_contact_force,
-        frozen_input.pjcc,
-        frozen_input.pjch,
-        frozen_input.prhxf,
-        frozen_input.con_ws,
-        rail.shape_function,
-    )
     expected_contact_force, _ = wr_force_vehicle_sys_rotation_iii(
         result.preparation.stage_inp_par["Cal"],
         result.preparation.vehicle_parameters.values,
@@ -582,10 +552,8 @@ def test_run_default_full_case_driver_maps_frozen_contact_force_into_track_and_v
         cal.history.total_force[-1],
         result.preparation.gravity_preload.pxt_gravity + expected_contact_force[:, 0],
     )
-    assert np.linalg.norm(cal.history.contact_force[-1, : result.preparation.system.layout.n_track]) > 0.0
+    assert cal.history.contact_force[-1, : result.preparation.system.layout.n_track].size == 0
     assert np.linalg.norm(cal.history.contact_force[-1, result.preparation.system.layout.rigid_vehicle]) > 0.0
-    assert np.linalg.norm(expected_track_force["zjbg"]) > 0.0
-    assert np.linalg.norm(expected_track_force["qjbg"]) > 0.0
 
 
 def test_run_default_full_case_driver_strict_mode_accepts_default_complete_route() -> None:

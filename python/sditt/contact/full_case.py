@@ -10,8 +10,8 @@ from sditt.contact.forces import (
     NormalDampingClipDiagnostic,
     add_hu_guo_stripes_damping,
     contact_to_track_matrix,
+    fastsim_tangential_creep_force,
     hertz_normal_force,
-    kalker_linear_saturated_creep_force,
     normal_damping_window,
     stripes_normal_force,
 )
@@ -68,9 +68,9 @@ def solve_default_wheel_rail_contact(
     """Assemble the default rigid-wheel full-case contact route.
 
     This is the Python default-route subset of ``Multi_Con_250812.m``. It
-    uses the migrated geometry, STRIPES/Hertz, damping, and Kalker helpers to
-    generate the MATLAB-style per-wheelset contact structure plus the
-    aggregated force arrays consumed by the existing force-mapping stage.
+    uses migrated geometry plus Hertz/FASTSIM helpers to generate the
+    MATLAB-style per-wheelset contact structure and force arrays consumed by
+    the existing force-mapping stage.
     """
 
     n_wheels = int(inp_par["Nw"])
@@ -498,7 +498,7 @@ def _solve_wheel_side_contact(
             np.divide(creepage_inputs[:, 2], np.maximum(vgd, 1.0e-9)),
         )
     )
-    tangential = kalker_linear_saturated_creep_force(
+    tangential = fastsim_tangential_creep_force(
         normal_total,
         creepage,
         rolling_radius_sum=rou,

@@ -15,6 +15,7 @@ from .geometry import (
 )
 from .forces import (
     KalkerTangentialForceResult,
+    FastSimTangentialForceResult,
     NormalDampingClipDiagnostic,
     StripePatchResult,
     StripesNormalForceResult,
@@ -22,10 +23,12 @@ from .forces import (
     contact_to_track_matrix,
     hertz_normal_force,
     hu_guo_normal_damping_force,
+    fastsim_tangential_creep_force,
     kalker_linear_saturated_creep_force,
     normal_damping_window,
     stripes_normal_force,
 )
+from .fastsim import FastSimInputs, FastSimResult, Fastsim, fastsim_forces
 from .full_case import (
     DefaultTrackContactParameters,
     FullCaseWheelRailContactResult,
@@ -37,6 +40,10 @@ __all__ = [
     "BoundaryExtrema",
     "ContactPatch",
     "DefaultTrackContactParameters",
+    "FastSimInputs",
+    "FastSimResult",
+    "FastSimTangentialForceResult",
+    "Fastsim",
     "FullCaseContactModelInput",
     "FullCaseWheelRailContactResult",
     "KalkerTangentialForceResult",
@@ -52,6 +59,8 @@ __all__ = [
     "add_hu_guo_stripes_damping",
     "contact_to_track_matrix",
     "extreme_boundary",
+    "fastsim_forces",
+    "fastsim_tangential_creep_force",
     "hertz_normal_force",
     "hu_guo_normal_damping_force",
     "kalker_linear_saturated_creep_force",

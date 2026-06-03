@@ -8,6 +8,8 @@ from scipy.interpolate import CubicSpline
 
 from sditt.profiles.geometry import contact_tables
 
+from .fastsim import FastSimInputs, fastsim_forces
+
 
 @dataclass(frozen=True)
 class NormalDampingClipDiagnostic:
@@ -58,6 +60,22 @@ class KalkerTangentialForceResult:
     kalker_coefficients: np.ndarray
     creep_stiffness: np.ndarray
     linear_force: np.ndarray
+    saturated_force: np.ndarray
+    linear_tangent_norm: np.ndarray
+    saturated_tangent_norm: np.ndarray
+    saturation_scale: np.ndarray
+    force_track: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class FastSimTangentialForceResult:
+    """Physical-unit FASTSIM tangential creep-force result for full-case contact."""
+
+    semi_axis_a: np.ndarray
+    semi_axis_b: np.ndarray
+    creep_stiffness: np.ndarray
+    linear_force: np.ndarray
+    fastsim_force: np.ndarray
     saturated_force: np.ndarray
     linear_tangent_norm: np.ndarray
     saturated_tangent_norm: np.ndarray
@@ -526,6 +544,211 @@ def kalker_linear_saturated_creep_force(
         saturation_scale=scale,
         force_track=force_track,
     )
+
+
+def fastsim_tangential_creep_force(
+    normal_force: np.ndarray,
+    creepage: np.ndarray,
+    rolling_radius_sum: np.ndarray,
+    wheel_rolling_radius: np.ndarray,
+    m: np.ndarray,
+    n: np.ndarray,
+    *,
+    elastic_modulus: float,
+    poisson_ratio: float,
+    friction_coefficient: float,
+    vehicle_speed: float,
+    contact_to_track: tuple[np.ndarray, ...] | np.ndarray | None = None,
+    bgc1: np.ndarray | None = None,
+    bgc2: np.ndarray | None = None,
+    small_creep_ratio: float = 0.05,
+) -> FastSimTangentialForceResult:
+    """Compute physical-unit tangential creep forces using FASTSIM.
+
+    FASTSIM is a normalized tangential rolling-contact algorithm. This adapter
+    uses the same Hertz ellipse and linear creep-stiffness inputs as the former
+    Kalker path, then maps the normalized FASTSIM result back to ``mu * N``.
+    """
+
+    normal = np.asarray(normal_force, dtype=float).reshape(-1)
+    creepage = np.asarray(creepage, dtype=float)
+    if creepage.shape != (normal.size, 3):
+        raise ValueError("creepage must have shape (n_contact, 3)")
+    rou = _as_patch_vector("rolling_radius_sum", rolling_radius_sum, normal.size)
+    r_yy_w = _as_patch_vector("wheel_rolling_radius", wheel_rolling_radius, normal.size)
+    m = _as_patch_vector("m", m, normal.size)
+    n = _as_patch_vector("n", n, normal.size)
+    if np.any(normal < 0.0):
+        raise ValueError("normal_force must be non-negative")
+    if friction_coefficient < 0.0:
+        raise ValueError("friction_coefficient must be non-negative")
+    if small_creep_ratio < 0.0:
+        raise ValueError("small_creep_ratio must be non-negative")
+
+    semi_a, semi_b, stiffness = _linear_creep_stiffness(
+        normal,
+        rou,
+        r_yy_w,
+        m,
+        n,
+        elastic_modulus=elastic_modulus,
+        poisson_ratio=poisson_ratio,
+        bgc1=bgc1,
+        bgc2=bgc2,
+    )
+    linear = _linear_creep_force(stiffness, creepage, vehicle_speed=vehicle_speed)
+    linear_norm = np.linalg.norm(linear[:, :2], axis=1)
+    saturated = np.zeros_like(linear)
+    fastsim_force = np.zeros_like(linear)
+    saturated_norm = np.zeros(normal.size, dtype=float)
+    scale = np.zeros(normal.size, dtype=float)
+
+    for i in range(normal.size):
+        limit = float(friction_coefficient * normal[i])
+        if limit <= 0.0 or linear_norm[i] <= 0.0:
+            continue
+        if linear_norm[i] <= small_creep_ratio * limit:
+            saturated_xy = linear[i, :2].copy()
+        else:
+            saturated_xy = _fastsim_patch_force_xy(
+                linear_xy=linear[i, :2],
+                friction_limit=limit,
+                semi_axis_a=float(semi_a[i]),
+                semi_axis_b=float(semi_b[i]),
+            )
+        tangent_norm = float(np.linalg.norm(saturated_xy))
+        if tangent_norm > limit:
+            saturated_xy *= limit / tangent_norm
+            tangent_norm = limit
+        scale[i] = tangent_norm / linear_norm[i]
+        saturated[i, :2] = saturated_xy
+        saturated[i, 2] = linear[i, 2] * min(scale[i], 1.0)
+        fastsim_force[i, :2] = saturated_xy
+        fastsim_force[i, 2] = saturated[i, 2]
+        saturated_norm[i] = tangent_norm
+
+    force_track = None
+    if contact_to_track is not None:
+        transforms = _as_transform_tuple(contact_to_track, normal.size)
+        force_track = np.zeros((normal.size, 6), dtype=float)
+        for i, transform in enumerate(transforms):
+            force_track[i, :3] = np.array([saturated[i, 0], saturated[i, 1], 0.0]) @ transform
+            force_track[i, 3:6] = np.array([0.0, 0.0, saturated[i, 2]]) @ transform
+
+    return FastSimTangentialForceResult(
+        semi_axis_a=semi_a,
+        semi_axis_b=semi_b,
+        creep_stiffness=stiffness,
+        linear_force=linear,
+        fastsim_force=fastsim_force,
+        saturated_force=saturated,
+        linear_tangent_norm=linear_norm,
+        saturated_tangent_norm=saturated_norm,
+        saturation_scale=scale,
+        force_track=force_track,
+    )
+
+
+def _linear_creep_stiffness(
+    normal: np.ndarray,
+    rolling_radius_sum: np.ndarray,
+    wheel_rolling_radius: np.ndarray,
+    m: np.ndarray,
+    n: np.ndarray,
+    *,
+    elastic_modulus: float,
+    poisson_ratio: float,
+    bgc1: np.ndarray | None,
+    bgc2: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    tables = contact_tables()
+    bgc1_table = tables.bgc1 if bgc1 is None else np.asarray(bgc1, dtype=float)
+    bgc2_table = tables.bgc2 if bgc2 is None else np.asarray(bgc2, dtype=float)
+    patch_count = normal.size
+    semi_a = np.zeros(patch_count, dtype=float)
+    semi_b = np.zeros(patch_count, dtype=float)
+    coefficients = np.zeros((patch_count, 4), dtype=float)
+
+    for i in range(patch_count):
+        if normal[i] <= 0.0:
+            continue
+        if rolling_radius_sum[i] / wheel_rolling_radius[i] <= 2.0:
+            semi_a[i] = 0.1506e-3 * m[i] * (rolling_radius_sum[i] * normal[i]) ** (1.0 / 3.0)
+            semi_b[i] = 0.1506e-3 * n[i] * (rolling_radius_sum[i] * normal[i]) ** (1.0 / 3.0)
+            aspect = semi_b[i] / semi_a[i]
+            coefficients[i, :] = _kalker_coefficients_b_over_a(aspect, poisson_ratio, bgc2_table)
+        else:
+            semi_a[i] = 0.1506e-3 * n[i] * (rolling_radius_sum[i] * normal[i]) ** (1.0 / 3.0)
+            semi_b[i] = 0.1506e-3 * m[i] * (rolling_radius_sum[i] * normal[i]) ** (1.0 / 3.0)
+            aspect = semi_a[i] / semi_b[i]
+            coefficients[i, :] = _kalker_coefficients_a_over_b(aspect, poisson_ratio, bgc1_table)
+
+    shear_modulus = elastic_modulus / (2.0 * (1.0 + poisson_ratio))
+    ab = semi_a * semi_b
+    stiffness = np.column_stack(
+        (
+            shear_modulus * ab * coefficients[:, 0],
+            shear_modulus * ab * coefficients[:, 1],
+            shear_modulus * ab**1.5 * coefficients[:, 2],
+            shear_modulus * ab**2 * coefficients[:, 3],
+        )
+    )
+    return semi_a, semi_b, stiffness
+
+
+def _linear_creep_force(stiffness: np.ndarray, creepage: np.ndarray, *, vehicle_speed: float) -> np.ndarray:
+    linear = np.zeros((stiffness.shape[0], 3), dtype=float)
+    linear[:, 0] = -stiffness[:, 0] * creepage[:, 0]
+    if vehicle_speed >= 0.0:
+        linear[:, 1] = -stiffness[:, 1] * creepage[:, 1] - stiffness[:, 2] * creepage[:, 2]
+        linear[:, 2] = stiffness[:, 2] * creepage[:, 1] - stiffness[:, 3] * creepage[:, 2]
+    else:
+        linear[:, 1] = -stiffness[:, 1] * creepage[:, 1] + stiffness[:, 2] * creepage[:, 2]
+        linear[:, 2] = stiffness[:, 2] * creepage[:, 1] + stiffness[:, 3] * creepage[:, 2]
+    return linear
+
+
+def _fastsim_patch_force_xy(
+    *,
+    linear_xy: np.ndarray,
+    friction_limit: float,
+    semi_axis_a: float,
+    semi_axis_b: float,
+) -> np.ndarray:
+    normalized_linear = np.asarray(linear_xy, dtype=float) / friction_limit
+    linear_norm = float(np.linalg.norm(normalized_linear))
+    if linear_norm <= 0.0:
+        return np.zeros((2,), dtype=float)
+
+    aspect = semi_axis_a / semi_axis_b if semi_axis_a > 0.0 and semi_axis_b > 0.0 else 1.0
+    mx = float(np.clip(np.ceil(max(aspect, 1.0) * 5.0), 3.0, 41.0))
+    my = float(np.clip(np.ceil(max(1.0 / aspect, 1.0) * 5.0), 3.0, 41.0))
+    try:
+        result = fastsim_forces(
+            FastSimInputs(
+                ux=float(abs(normalized_linear[0])),
+                uy=float(abs(normalized_linear[1])),
+                fx=float(max(1.0, abs(normalized_linear[0]) + 1.0)),
+                fy=float(max(1.0, abs(normalized_linear[1]) + 1.0)),
+                mx=mx,
+                my=my,
+            ),
+            dy=min(0.4, 2.0 / my),
+            tolerance=0.09,
+        )
+        fastsim_xy = np.array(
+            [
+                np.copysign(abs(result.tx), normalized_linear[0]),
+                np.copysign(abs(result.ty), normalized_linear[1]),
+            ],
+            dtype=float,
+        )
+        fastsim_norm = min(float(np.linalg.norm(fastsim_xy)), 1.0)
+    except (ValueError, ZeroDivisionError, FloatingPointError):
+        fastsim_norm = min(linear_norm, 1.0)
+
+    direction = normalized_linear / linear_norm
+    return direction * fastsim_norm * friction_limit
 
 
 def contact_to_track_matrix(yaw: float, roll: float, contact_angle: float) -> np.ndarray:

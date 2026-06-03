@@ -249,6 +249,48 @@ def build_default_modal_rw_system_matrices(
     return system, track, vehicle
 
 
+def empty_modal_track_matrices(*, cut_freq: float = 0.0) -> ModalTrackMatrices:
+    """Return a zero-DOF modal-track placeholder for rigid-track runs."""
+
+    return ModalTrackMatrices(
+        mass_diag=np.zeros((0,), dtype=float),
+        stiffness_diag=np.zeros((0,), dtype=float),
+        damping_diag=np.zeros((0,), dtype=float),
+        DR=np.zeros((0, 2), dtype=float),
+        mode_freq=np.zeros((0, 2), dtype=float),
+        cut_freq=float(cut_freq),
+    )
+
+
+def build_default_rigid_rw_system_matrices(
+    *,
+    repo_root: str | Path | None = None,
+    vlc: float | None = None,
+    operating_case: DefaultOperatingCase = MATLAB_FULL_DEFAULT_CASE,
+) -> tuple[SystemMatrices, ModalTrackMatrices, VehicleMatrices]:
+    """Build the rigid-track full-case system using only the 51-DOF vehicle block."""
+
+    if operating_case.nm_fw != 0:
+        raise ValueError("rigid full-case route does not support flexible wheel modal DOFs")
+    paths = ProjectPaths.from_repo_root(repo_root)
+    resolved_vlc = operating_case.vlc if vlc is None else float(vlc)
+    track = empty_modal_track_matrices(cut_freq=0.0)
+    vehicle_parameters = load_vehicle_parameters(paths.default_vehicle_parameters, vlc=resolved_vlc)
+    vehicle = build_vehicle_matrices_rw_230409(vehicle_parameters, n_rv=operating_case.n_rv)
+    system = assemble_system_matrices(
+        track.M_track,
+        track.K_track,
+        track.C_track,
+        vehicle.M_vehicle,
+        vehicle.K_vehicle,
+        vehicle.C_vehicle,
+        nm_fw=operating_case.nm_fw,
+        n_wheels=operating_case.n_wheels,
+        n_rv=operating_case.n_rv,
+    )
+    return system, track, vehicle
+
+
 def build_default_sparse_modal_rw_system_matrices(
     *,
     repo_root: str | Path | None = None,
@@ -267,6 +309,35 @@ def build_default_sparse_modal_rw_system_matrices(
         choose_turnout=operating_case.choose_turnout,
         matlab_dir=paths.matlab_dir,
     )
+    vehicle_parameters = load_vehicle_parameters(paths.default_vehicle_parameters, vlc=resolved_vlc)
+    vehicle = build_vehicle_matrices_rw_230409(vehicle_parameters, n_rv=operating_case.n_rv)
+    system = assemble_sparse_system_matrices(
+        track.M_track_sparse,
+        track.K_track_sparse,
+        track.C_track_sparse,
+        vehicle.M_vehicle,
+        vehicle.K_vehicle,
+        vehicle.C_vehicle,
+        nm_fw=operating_case.nm_fw,
+        n_wheels=operating_case.n_wheels,
+        n_rv=operating_case.n_rv,
+    )
+    return system, track, vehicle
+
+
+def build_default_sparse_rigid_rw_system_matrices(
+    *,
+    repo_root: str | Path | None = None,
+    vlc: float | None = None,
+    operating_case: DefaultOperatingCase = MATLAB_FULL_DEFAULT_CASE,
+) -> tuple[SparseSystemMatrices, ModalTrackMatrices, VehicleMatrices]:
+    """Build the rigid-track full-case system with sparse matrices."""
+
+    if operating_case.nm_fw != 0:
+        raise ValueError("rigid full-case route does not support flexible wheel modal DOFs")
+    paths = ProjectPaths.from_repo_root(repo_root)
+    resolved_vlc = operating_case.vlc if vlc is None else float(vlc)
+    track = empty_modal_track_matrices(cut_freq=0.0)
     vehicle_parameters = load_vehicle_parameters(paths.default_vehicle_parameters, vlc=resolved_vlc)
     vehicle = build_vehicle_matrices_rw_230409(vehicle_parameters, n_rv=operating_case.n_rv)
     system = assemble_sparse_system_matrices(

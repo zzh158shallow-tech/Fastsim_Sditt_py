@@ -13,8 +13,8 @@ Python files, and future generated Python code.
   reproduction.
 - `sditt/track`: raw turnout/track data readers.
 - `sditt/profiles`: wheel/rail profile discovery and loading.
-- `sditt/contact`, `sditt/integrators`, `sditt/simulation`: reserved package
-  namespaces for later physical-model migration.
+- `sditt/contact`, `sditt/integrators`, `sditt/simulation`: wheel-rail contact,
+  time integration, and full-case simulation code.
 - `tests`: reader-level tests.
 
 ## Scope
@@ -26,9 +26,10 @@ and flexible turnout modal matrix skeletons from:
 - `Matrix_Vehicle_RW_230409.m`
 - `Matrix_Modal_FT_230313.m`
 
-It now includes the first linear time-integration loop without wheel-rail
-contact. It does not yet perform wheel-rail contact or full coupled
-vehicle-track simulation.
+It now includes the rigid-track full-case route with Hertz normal contact and
+FASTSIM tangential creep forces. The modal track readers/exporters remain
+available as data utilities, but the default coupled driver does not include
+track or wheel flexibility.
 
 The migration handoff plan for the full default coupled model is in
 [`docs/full_case_migration_plan.md`](docs/full_case_migration_plan.md).
@@ -62,10 +63,10 @@ case = MATLAB_FULL_DEFAULT_CASE
 inp_par = case.to_inp_par()
 ```
 
-This aligns the Python defaults with `SDITT_CR400_NoStrTIrr_250728_Face.m`:
-`07(009)`, `Face`, `350 km/h`, `FT-Modal`, `STRIPES&ConDamp`, Hu-Guo contact
-damping coefficient `0.83`, Park integration, `CRH380A_v6`, `NM_FW = 0`,
-`Type_Layout = Straight`, and the MATLAB two-stage loop `Preload` then `Cal`.
+This defines the Python default route as `07(009)`, `Face`, `350 km/h`,
+`Rigid`, `Hertz`, FASTSIM tangential contact, Park integration,
+`CRH380A_v6`, `NM_FW = 0`, `Type_Layout = Straight`, and the two-stage loop
+`Preload` then `Cal`.
 
 Build and export the CRH380A vehicle matrices:
 
@@ -76,7 +77,7 @@ python -m sditt.vehicle.export_matrices vehicle_matrices_rw_230409.npz
 The archive stores both Python-facing names (`M_vehicle`, `K_vehicle`,
 `C_vehicle`) and MATLAB-compatible names (`Mlc`, `Klc`, `Clc`, `Clc_0`).
 
-Build and export the flexible turnout modal matrices:
+Build and export the flexible turnout modal matrices as a data utility:
 
 ```bash
 python -m sditt.track.export_matrices modal_track_matrices_ft_230313.npz
@@ -86,7 +87,8 @@ The archive stores `M_track`, `K_track`, `C_track`, `DR`, `ModeFreq_FT`, and
 `omega`. With the default `--cut-freq 2000`, the dense modal matrices are
 `6197 x 6197`.
 
-Build and export the uncoupled full system block matrices:
+Build and export the uncoupled modal full-system block matrices as a legacy
+data utility:
 
 ```bash
 python -m sditt.simulation.export_system_matrices system_matrices_modal_rw.npz
@@ -146,17 +148,15 @@ stages = result.stages
 missing = result.preparation.missing_stages
 ```
 
-This builds the MATLAB default `07(009)` / `Face` / `350 km/h` /
-`FT-Modal` / `CRH380A_v6` system and executes the two-stage
-`Preload -> Cal` coupled loop with the modal FT gravity preload
-applied as the baseline external force and the default `07(009)` / `Face`
-profile selector available through `result.preparation.profile_selector`.
-For the MATLAB default straight-layout route, the current driver evaluates the
-CRH380A_v6 nonlinear vehicle damper stage, the default rigid-wheel contact
-route, and the MATLAB-style iteration/output storage path. For this straight
-FT-Modal route, `missing_stages` is expected to be empty; the remaining
-guarded branch is the non-default curve/layout external-force stage, which the
-main MATLAB default case does not enter because `Type_Layout = Straight`.
+This builds the default `07(009)` / `Face` / `350 km/h` / `Rigid` /
+`CRH380A_v6` system and executes the two-stage `Preload -> Cal` coupled loop
+with a 51-DOF vehicle-only system. The rail response is rigid, so track
+displacement, velocity, and acceleration are zero arrays; wheel-rail contact
+still uses the real wheel/rail profiles. Normal contact is Hertz, tangential
+contact is FASTSIM, and the current driver evaluates the CRH380A_v6 nonlinear
+vehicle damper stage plus the MATLAB-style iteration/output storage path. For
+this straight rigid route, `missing_stages` is expected to be empty; the
+remaining guarded branch is the non-default curve/layout external-force stage.
 
 Install the package in editable mode from this directory when using a fresh
 Python environment:
